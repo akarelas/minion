@@ -402,10 +402,13 @@ sub _try {
 sub _update {
   my ($self, $fail, $id, $retries, $result) = @_;
 
+  # A failed job with attempts left stays "active" until it is retried, it must never look "failed" to other workers,
+  # or jobs with a lax dependency on it could be dequeued before the retry
+  my $state = $fail ? "CASE WHEN attempts > 1 THEN state ELSE 'failed' END" : "'finished'";
   return undef unless my $row = $self->pg->db->query(
-    "UPDATE minion_jobs SET finished = NOW(), result = ?, state = ?
+    "UPDATE minion_jobs SET finished = NOW(), result = ?, state = $state
      WHERE id = ? AND retries = ? AND state = 'active'
-     RETURNING attempts, task", {json => $result}, $fail ? 'failed' : 'finished', $id, $retries
+     RETURNING attempts, task", {json => $result}, $id, $retries
   )->array;
 
   return $fail ? $self->auto_retry_job($id, $retries, $row->[0], $row->[1]) : 1;

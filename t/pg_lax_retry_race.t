@@ -10,8 +10,8 @@ use Minion;
 use POSIX ();
 
 # A job with a lax dependency may start once its parent has failed for good, but not while the parent still has
-# attempts left. Failing a job with attempts left is two separate statements in Minion::Backend::Pg ("failed" first,
-# then back to "inactive"), and both subtests check that no worker can dequeue the lax child between them.
+# attempts left. Failing a job with attempts left takes two statements in Minion::Backend::Pg (store the result, then
+# retry), and both subtests check that no worker can dequeue the lax child between them.
 
 # Isolate tests
 require Mojo::Pg;
@@ -43,8 +43,8 @@ subtest 'Lax child is not dequeued between failure and automatic retry' => sub {
   });
   ok $job->fail('First attempt failed'), 'parent failed';
   $minion->backoff($backoff);
-  diag qq{Parent state visible to other workers before the retry: "$seen"};
 
+  is $seen, 'active', 'parent does not look failed to other workers before the retry';
   ok !$early, 'child was not dequeued before the parent was retried';
   my $info = $minion->job($parent)->info;
   is $info->{state},    'inactive', 'parent is waiting to be retried';
@@ -94,8 +94,10 @@ subtest 'Lax children are not dequeued by concurrent workers' => sub {
   waitpid $_, 0 for @pids;
 
   my @early = grep { $minion->job($_)->info->{state} ne 'inactive' } sort { $a <=> $b } keys %parents;
-  my @pending
-    = grep { my $info = $minion->job($parents{$_})->info; $info->{state} eq 'inactive' && $info->{attempts} == 1 } @early;
+  my @pending = grep {
+    my $info = $minion->job($parents{$_})->info;
+    $info->{state} eq 'inactive' && $info->{attempts} == 1
+  } @early;
   is scalar @pending, scalar @early, 'every parent of a started child was still waiting for its retry';
   is scalar @early,   0,             "no lax child started in $iterations iterations"
     or diag scalar(@early) . " of $iterations children started while their parent had an attempt left";
